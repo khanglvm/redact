@@ -1,0 +1,9 @@
+/target
+/bin/native
+node_modules
+.DS_Store
+*.db
+*.db-shm
+*.db-wal
+*.key
+dist

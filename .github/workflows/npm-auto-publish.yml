@@ -1,0 +1,239 @@
+name: Publish npm package
+
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate and build the release without publishing
+        type: boolean
+        default: true
+      verify_trust:
+        description: Verify npm trusts this workflow without publishing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  release-check:
+    if: github.repository == 'khanglvm/redact' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      changed: ${{ steps.release.outputs.changed }}
+      exists: ${{ steps.release.outputs.exists }}
+      tag: ${{ steps.release.outputs.tag }}
+      should_publish: ${{ steps.release.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Check version parity and npm registry
+        id: release
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import { execFileSync, spawnSync } from 'node:child_process';
+
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const { name, version } = pkg;
+          if (!name || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
+            throw new Error('package.json must contain a package name and semantic version');
+          }
+
+          const cargoToml = fs.readFileSync('Cargo.toml', 'utf8');
+          const cargoMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
+          if (!cargoMatch || cargoMatch[1] !== version) {
+            throw new Error(`Cargo.toml version (${cargoMatch?.[1] || 'missing'}) does not match package.json version (${version})`);
+          }
+
+          let changed = true;
+          if (process.env.GITHUB_REF_TYPE === 'tag') {
+            if (process.env.GITHUB_REF_NAME !== `v${version}`) throw new Error('Tag must match package.json version');
+          } else if (process.env.GITHUB_EVENT_NAME === 'push') {
+            const before = process.env.BEFORE_SHA;
+            if (before && !/^0+$/.test(before)) {
+              const previous = JSON.parse(execFileSync('git', ['show', `${before}:package.json`], { encoding: 'utf8' }));
+              changed = previous.version !== version;
+            }
+          }
+
+          const lookup = spawnSync('npm', ['view', `${name}@${version}`, 'version', '--json', '--registry=https://registry.npmjs.org/'], { encoding: 'utf8' });
+          let result;
+          try { result = JSON.parse(lookup.stdout); } catch { throw new Error('Registry lookup did not return JSON; refusing to publish'); }
+          let exists;
+          if (lookup.status === 0) {
+            if (result !== version) throw new Error('Registry returned an unexpected version');
+            exists = true;
+          } else if (result.error?.code === 'E404') {
+            exists = false;
+          } else {
+            throw new Error(`Registry lookup failed (${result.error?.code || lookup.status}); refusing to publish`);
+          }
+
+          const tag = version.split('+')[0].includes('-') ? 'next' : 'latest';
+          const shouldPublish = changed && !exists && (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || process.env.DRY_RUN !== 'true');
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `version=${version}\nchanged=${changed}\nexists=${exists}\ntag=${tag}\nshould_publish=${shouldPublish}\n`,
+          );
+          console.log(`${name}@${version}: changed=${changed}, exists=${exists}, dist-tag=${tag}, should_publish=${shouldPublish}`);
+          JS
+
+  build:
+    needs: release-check
+    if: github.event_name == 'workflow_dispatch' || needs.release-check.outputs.should_publish == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - id: darwin-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            bin: redact
+            ext: tar.gz
+            run_tests: true
+          - id: darwin-x64
+            os: macos-15
+            target: x86_64-apple-darwin
+            bin: redact
+            ext: tar.gz
+            run_tests: false
+          - id: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bin: redact
+            ext: tar.gz
+            run_tests: true
+          - id: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bin: redact
+            ext: tar.gz
+            run_tests: true
+          - id: win32-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: redact.exe
+            ext: zip
+            run_tests: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.id }}
+      - name: Run Rust tests
+        if: matrix.run_tests
+        run: cargo test --locked --target ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package Unix archive
+        if: matrix.ext == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist
+          asset="redact-v${{ needs.release-check.outputs.version }}-${{ matrix.id }}.tar.gz"
+          tar -czf "dist/${asset}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}"
+      - name: Package Windows archive
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $asset = "redact-v${{ needs.release-check.outputs.version }}-${{ matrix.id }}.zip"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}" -DestinationPath "dist/$asset" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.id }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [release-check, build]
+    if: github.event_name == 'workflow_dispatch' || needs.release-check.outputs.should_publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install npm with trusted publishing support
+        run: npm install --global npm@11
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum redact-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Check package contents
+        run: npm pack --dry-run --ignore-scripts
+      - name: Verify npm trust without publishing
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_trust
+        run: node .github/scripts/verify-npm-trust.mjs
+      - name: Dry-run publication
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run && needs.release-check.outputs.exists == 'false'
+        run: npm publish --dry-run --ignore-scripts --access public --tag '${{ needs.release-check.outputs.tag }}' --registry=https://registry.npmjs.org/
+      - name: Publish GitHub Release binaries
+        if: needs.release-check.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.release-check.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes
+          fi
+      - name: Publish with npm trusted publishing
+        if: needs.release-check.outputs.should_publish == 'true'
+        run: node .github/scripts/publish-or-await-staged.mjs --ignore-scripts --access public --provenance --tag '${{ needs.release-check.outputs.tag }}' --registry=https://registry.npmjs.org/
+
+  docs:
+    needs: publish
+    if: needs.release-check.outputs.should_publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Refresh docs.khangle.dev
+        env:
+          GH_TOKEN: ${{ secrets.DOCS_SYNC_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::DOCS_SYNC_TOKEN is not set; docs.khangle.dev updates on its next scheduled sync."
+            exit 0
+          fi
+          gh workflow run sync.yml --repo khanglvm/docs --ref main

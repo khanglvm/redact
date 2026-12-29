@@ -1,0 +1,19 @@
+id = "acme-custom"
+description = "Example reusable pack extending built-in secrets with custom IDs and allowlists"
+version = "0.1.0"
+extends = ["secrets", "credentials"]
+allow_patterns = ['\bPROJ-\d+\b']
+allow_values = ["support@example.com"]
+
+[[rules]]
+id = "employee-id"
+category = "EMPLOYEE_ID"
+pattern = '\bEMP-\d{6}\b'
+priority = 0
+
+[[rules]]
+id = "internal-codenames"
+category = "PROJECT"
+kind = "dictionary"
+entries = ["Project Apollo", "Apollo"]
+priority = 0

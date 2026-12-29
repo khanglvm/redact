@@ -1,0 +1,60 @@
+{
+  "name": "@khanglvm/redact",
+  "version": "0.1.0",
+  "description": "Fast, extendable Rust CLI, library, and Node.js SDK for masking sensitive content before AI agents see it",
+  "type": "module",
+  "main": "./lib/index.mjs",
+  "types": "./lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/index.mjs"
+    }
+  },
+  "bin": {
+    "redact": "bin/redact.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "scripts/postinstall.mjs",
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/postinstall.mjs",
+    "build": "cargo build --release --locked",
+    "check": "cargo check --locked --all-targets && cargo check --locked --no-default-features",
+    "test": "cargo test --locked && node --test tests/node.test.mjs",
+    "prepublishOnly": "npm run check && npm test"
+  },
+  "keywords": [
+    "redact",
+    "pii",
+    "secrets",
+    "mask",
+    "tokenize",
+    "rust",
+    "cli",
+    "ai-agent",
+    "security",
+    "privacy"
+  ],
+  "author": "khanglvm",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/khanglvm/redact.git"
+  },
+  "bugs": {
+    "url": "https://github.com/khanglvm/redact/issues"
+  },
+  "homepage": "https://github.com/khanglvm/redact#readme",
+  "engines": {
+    "node": ">=20"
+  }
+}

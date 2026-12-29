@@ -1,0 +1,33 @@
+name: Source checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  source-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check full and minimal Rust targets
+        run: |
+          cargo check --locked --all-targets
+          cargo check --locked --no-default-features
+      - name: Run Rust test suite
+        run: cargo test --locked
+      - name: Build release binary and run Node SDK tests
+        run: |
+          cargo build --release --locked
+          node --test tests/node.test.mjs

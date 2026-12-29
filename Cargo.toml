@@ -1,0 +1,55 @@
+[package]
+name = "redact-core"
+version = "0.1.0"
+edition = "2024"
+description = "Fast, extendable Rust engine and CLI for masking sensitive content before AI agents see it"
+license = "MIT"
+repository = "https://github.com/khanglvm/redact"
+homepage = "https://github.com/khanglvm/redact#readme"
+keywords = ["redact", "pii", "secrets", "mask", "ai-agent"]
+categories = ["command-line-utilities", "text-processing"]
+
+[lib]
+name = "redact_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "redact"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli", "vault"]
+cli = ["dep:clap"]
+vault = ["dep:aes-gcm", "dep:base64", "dep:dirs", "dep:hmac", "dep:rand", "dep:rusqlite", "dep:sha2"]
+
+[dependencies]
+aho-corasick = "1.1"
+memchr = "2.7"
+regex = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "0.8"
+
+# Optional CLI feature
+clap = { version = "4.5", features = ["derive", "env"], optional = true }
+
+# Optional encrypted vault feature for reversible tokenize/unmask
+aes-gcm = { version = "0.10", optional = true }
+base64 = { version = "0.22", optional = true }
+dirs = { version = "6.0", optional = true }
+hmac = { version = "0.12", optional = true }
+rand = { version = "0.8", optional = true }
+rusqlite = { version = "0.35", features = ["bundled"], optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[dev-dependencies]
+tempfile = "3.19"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
