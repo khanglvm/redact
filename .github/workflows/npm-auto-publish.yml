@@ -107,7 +107,7 @@ jobs:
       matrix:
         include:
           - id: darwin-arm64
-            os: macos-15
+            os: macos-latest
             target: aarch64-apple-darwin
             extra_target: x86_64-apple-darwin
             extra_id: darwin-x64
