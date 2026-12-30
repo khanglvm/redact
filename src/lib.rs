@@ -22,6 +22,11 @@
 
 pub mod engine;
 pub mod error;
+pub mod ext_plugin;
+#[cfg(feature = "files")]
+pub mod files;
+#[cfg(feature = "ocr")]
+pub mod ocr;
 pub mod packs;
 pub mod rules;
 pub mod types;
@@ -31,6 +36,14 @@ pub mod vault;
 
 pub use engine::{Masker, MaskerBuilder, MemoryTokenStore};
 pub use error::RedactError;
+pub use ext_plugin::{ExternalCommandPlugin, ExternalPluginSpec};
+#[cfg(feature = "files")]
+pub use files::{
+    BinaryDocKind, OfficeOptions, TransformResult, extract_and_mask_pdf_bytes,
+    transform_docx_bytes, transform_xlsx_bytes,
+};
+#[cfg(feature = "ocr")]
+pub use ocr::{IMAGE_EXTENSIONS, is_image_path, ocr_image_file};
 pub use packs::{Registry, builtin_registry};
 pub use rules::{
     BoundaryMode, ConfigFile, KeywordSide, PackSpec, PresetSpec, RuleKind, RuleSpec, ValidatorKind,

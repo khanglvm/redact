@@ -1,3 +1,4 @@
+use crate::ext_plugin::ExternalPluginSpec;
 use crate::RedactError;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -271,6 +272,9 @@ pub struct ConfigFile {
     pub allow_patterns: Vec<String>,
     #[serde(default)]
     pub rules: Vec<RuleSpec>,
+    /// Opt-in external detector plugins (for example local NER sidecars) invoked over JSON stdin/stdout.
+    #[serde(default)]
+    pub plugins: Vec<ExternalPluginSpec>,
     #[serde(default)]
     pub placeholder: Option<String>,
 }

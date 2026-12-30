@@ -1,7 +1,14 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
+#[cfg(feature = "files")]
 use redact_core::{
-    ConfigFile, JsonPolicy, MaskMode, Masker, MaskerBuilder, RedactError, RuleSpec,
-    builtin_registry,
+    BinaryDocKind, OfficeOptions, extract_and_mask_pdf_bytes, transform_docx_bytes,
+    transform_xlsx_bytes,
+};
+#[cfg(feature = "ocr")]
+use redact_core::{is_image_path, ocr_image_file};
+use redact_core::{
+    ConfigFile, ExternalCommandPlugin, JsonPolicy, MaskMode, Masker, MaskerBuilder, RedactError,
+    RuleSpec, builtin_registry,
 };
 #[cfg(feature = "vault")]
 use redact_core::Vault;
@@ -115,6 +122,10 @@ struct RuleOptions {
     /// Custom stateless placeholder template containing {category}, e.g. "<{category}>"
     #[arg(long)]
     placeholder: Option<String>,
+
+    /// Opt-in external detector command (JSON stdin/stdout plugin, e.g. local NER sidecar; repeatable)
+    #[arg(long = "plugin-cmd")]
+    plugin_cmds: Vec<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -157,6 +168,14 @@ struct MaskArgs {
     /// Stream line-by-line (constant memory, stateless text mode only)
     #[arg(long)]
     stream: bool,
+
+    /// Opt-in OCR for image files (.png, .jpg, .webp, .tiff, .heic) using Apple Vision (macOS) or tesseract
+    #[arg(long)]
+    ocr: bool,
+
+    /// Strip author, company, manager, and comment-author metadata when masking DOCX/XLSX files
+    #[arg(long)]
+    strip_metadata: bool,
 }
 
 #[derive(Args, Debug)]
@@ -185,6 +204,10 @@ struct CheckArgs {
     /// Emit machine-readable JSON findings
     #[arg(long)]
     json: bool,
+
+    /// Opt-in OCR for image files passed to `redact check`
+    #[arg(long)]
+    ocr: bool,
 }
 
 fn build_masker(opts: &RuleOptions, include_spans: bool) -> Result<Masker, RedactError> {
@@ -242,6 +265,10 @@ fn build_masker(opts: &RuleOptions, include_spans: bool) -> Result<Masker, Redac
     if let Some(ref tpl) = opts.placeholder {
         builder = builder.mode(MaskMode::RedactTemplate(tpl.clone()));
     }
+    for (idx, cmd) in opts.plugin_cmds.iter().enumerate() {
+        let plugin = ExternalCommandPlugin::from_command_line(format!("ext-plugin-{}", idx + 1), cmd)?;
+        builder = builder.add_plugin(plugin);
+    }
 
     builder.build()
 }
@@ -272,6 +299,111 @@ fn write_output(path: &Option<PathBuf>, content: &str) -> Result<(), RedactError
 fn run_mask(args: &MaskArgs) -> Result<(), RedactError> {
     let masker = build_masker(&args.opts, false)?;
     let is_json = args.json || !args.json_fields.is_empty() || !args.exclude_fields.is_empty();
+
+    // Opt-in binary Office/PDF handling when `--input` points to a .docx, .xlsx, or .pdf file.
+    #[cfg(feature = "files")]
+    if let Some(ref inp_path) = args.input
+        && inp_path.as_os_str() != "-"
+        && let Some(kind) = BinaryDocKind::from_path(inp_path)
+    {
+        let raw_bytes = fs::read(inp_path)?;
+        let office_opts = OfficeOptions {
+            strip_metadata: args.strip_metadata,
+        };
+        #[cfg(feature = "vault")]
+        let mut vault = if matches!(args.mode, CliMode::Tokenize) {
+            Some(Vault::open_default()?)
+        } else {
+            None
+        };
+
+        let mut xform = |s: &str| -> Result<redact_core::TransformResult, RedactError> {
+            match args.mode {
+                CliMode::Redact => Ok(masker.mask_str(s).into()),
+                CliMode::Tokenize => {
+                    #[cfg(feature = "vault")]
+                    {
+                        Ok(masker
+                            .mask_str_with_store(s, &args.session, vault.as_mut().unwrap())?
+                            .into())
+                    }
+                    #[cfg(not(feature = "vault"))]
+                    Err(RedactError::Config("built without vault feature".into()))
+                }
+            }
+        };
+
+        match kind {
+            BinaryDocKind::Docx => {
+                let out_path = args.output.as_ref().ok_or_else(|| {
+                    RedactError::Config(
+                        "masking a .docx file requires `--output <path.docx>`".into(),
+                    )
+                })?;
+                let (out_bytes, report) = transform_docx_bytes(&raw_bytes, &office_opts, &mut xform)?;
+                fs::write(out_path, out_bytes)?;
+                if args.report_stderr
+                    && let Some(line) = report.summary_line()
+                {
+                    eprintln!("{line}");
+                }
+                return Ok(());
+            }
+            BinaryDocKind::Xlsx => {
+                let out_path = args.output.as_ref().ok_or_else(|| {
+                    RedactError::Config(
+                        "masking an .xlsx file requires `--output <path.xlsx>`".into(),
+                    )
+                })?;
+                let (out_bytes, report) = transform_xlsx_bytes(&raw_bytes, &office_opts, &mut xform)?;
+                fs::write(out_path, out_bytes)?;
+                if args.report_stderr
+                    && let Some(line) = report.summary_line()
+                {
+                    eprintln!("{line}");
+                }
+                return Ok(());
+            }
+            BinaryDocKind::Pdf => {
+                let (text, report) = extract_and_mask_pdf_bytes(&raw_bytes, &mut xform)?;
+                write_output(&args.output, &text)?;
+                if args.report_stderr
+                    && let Some(line) = report.summary_line()
+                {
+                    eprintln!("{line}");
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    // Opt-in image OCR when `--ocr` is passed with an image file.
+    #[cfg(feature = "ocr")]
+    if args.ocr
+        && let Some(ref inp_path) = args.input
+        && inp_path.as_os_str() != "-"
+    {
+        let extracted = ocr_image_file(inp_path)?;
+        let outcome = match args.mode {
+            CliMode::Redact => masker.mask_str(&extracted),
+            CliMode::Tokenize => {
+                #[cfg(feature = "vault")]
+                {
+                    let mut vault = Vault::open_default()?;
+                    masker.mask_str_with_store(&extracted, &args.session, &mut vault)?
+                }
+                #[cfg(not(feature = "vault"))]
+                return Err(RedactError::Config("built without vault feature".into()));
+            }
+        };
+        write_output(&args.output, &outcome.text)?;
+        if args.report_stderr
+            && let Some(line) = outcome.report.summary_line()
+        {
+            eprintln!("{line}");
+        }
+        return Ok(());
+    }
 
     if args.stream && !is_json && matches!(args.mode, CliMode::Redact) {
         let report = match (&args.input, &args.output) {
@@ -357,8 +489,48 @@ fn run_mask(args: &MaskArgs) -> Result<(), RedactError> {
 fn run_unmask(args: &UnmaskArgs) -> Result<(), RedactError> {
     #[cfg(feature = "vault")]
     {
-        let input = read_input(&args.input)?;
         let vault = Vault::open_default()?;
+
+        #[cfg(feature = "files")]
+        if let Some(ref inp_path) = args.input
+            && inp_path.as_os_str() != "-"
+            && let Some(kind) = BinaryDocKind::from_path(inp_path)
+        {
+            let raw_bytes = fs::read(inp_path)?;
+            let opts = OfficeOptions::default();
+            let mut xform = |s: &str| -> Result<redact_core::TransformResult, RedactError> {
+                Ok(Masker::unmask_str(s, &args.session, &vault)?.into())
+            };
+            match kind {
+                BinaryDocKind::Docx => {
+                    let out_path = args.output.as_ref().ok_or_else(|| {
+                        RedactError::Config(
+                            "unmasking a .docx file requires `--output <path.docx>`".into(),
+                        )
+                    })?;
+                    let (out_bytes, _) = transform_docx_bytes(&raw_bytes, &opts, &mut xform)?;
+                    fs::write(out_path, out_bytes)?;
+                    return Ok(());
+                }
+                BinaryDocKind::Xlsx => {
+                    let out_path = args.output.as_ref().ok_or_else(|| {
+                        RedactError::Config(
+                            "unmasking an .xlsx file requires `--output <path.xlsx>`".into(),
+                        )
+                    })?;
+                    let (out_bytes, _) = transform_xlsx_bytes(&raw_bytes, &opts, &mut xform)?;
+                    fs::write(out_path, out_bytes)?;
+                    return Ok(());
+                }
+                BinaryDocKind::Pdf => {
+                    let (text, _) = extract_and_mask_pdf_bytes(&raw_bytes, &mut xform)?;
+                    write_output(&args.output, &text)?;
+                    return Ok(());
+                }
+            }
+        }
+
+        let input = read_input(&args.input)?;
         let outcome = Masker::unmask_str(&input, &args.session, &vault)?;
         write_output(&args.output, &outcome.text)?;
         Ok(())
@@ -385,7 +557,7 @@ fn run_check(args: &CheckArgs) -> Result<bool, RedactError> {
         results.push(serde_json::json!({ "source": "stdin", "report": report }));
     } else {
         for path in &args.files {
-            let s = fs::read_to_string(path)?;
+            let s = read_text_for_inspect(path, args.ocr)?;
             let report = masker.inspect(&s);
             if !report.is_clean() {
                 found_any = true;
@@ -427,9 +599,52 @@ fn run_check(args: &CheckArgs) -> Result<bool, RedactError> {
     Ok(found_any)
 }
 
+fn read_text_for_inspect(path: &std::path::Path, ocr: bool) -> Result<String, RedactError> {
+    #[cfg(feature = "ocr")]
+    if ocr && is_image_path(path) {
+        return ocr_image_file(path);
+    }
+    #[cfg(not(feature = "ocr"))]
+    let _ = ocr;
+
+    #[cfg(feature = "files")]
+    if let Some(kind) = BinaryDocKind::from_path(path) {
+        let bytes = fs::read(path)?;
+        let mut extracted = String::new();
+        let opts = OfficeOptions::default();
+        let mut collect = |s: &str| -> Result<redact_core::TransformResult, RedactError> {
+            if !s.is_empty() {
+                if !extracted.is_empty() {
+                    extracted.push('\n');
+                }
+                extracted.push_str(s);
+            }
+            Ok(redact_core::TransformResult::default())
+        };
+        match kind {
+            BinaryDocKind::Docx => {
+                let _ = transform_docx_bytes(&bytes, &opts, &mut collect)?;
+            }
+            BinaryDocKind::Xlsx => {
+                let _ = transform_xlsx_bytes(&bytes, &opts, &mut collect)?;
+            }
+            BinaryDocKind::Pdf => {
+                let (txt, _) = extract_and_mask_pdf_bytes(&bytes, &mut collect)?;
+                extracted = txt;
+            }
+        }
+        return Ok(extracted);
+    }
+
+    Ok(fs::read_to_string(path)?)
+}
+
 fn run_explain(args: &MaskArgs) -> Result<(), RedactError> {
     let masker = build_masker(&args.opts, true)?;
-    let input = read_input(&args.input)?;
+    let input = match &args.input {
+        Some(p) if p.as_os_str() != "-" => read_text_for_inspect(p, args.ocr)?,
+        _ => read_input(&args.input)?,
+    };
     let report = masker.inspect(&input);
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
@@ -467,6 +682,16 @@ struct RpcRequest {
     session: Option<String>,
     #[serde(default)]
     include_spans: bool,
+    #[serde(default)]
+    plugin_cmds: Vec<String>,
+    #[serde(default)]
+    input_path: Option<String>,
+    #[serde(default)]
+    output_path: Option<String>,
+    #[serde(default)]
+    strip_metadata: bool,
+    #[serde(default)]
+    ocr: bool,
 }
 
 #[derive(Serialize)]
@@ -545,6 +770,7 @@ fn run_serve_stdio() -> Result<(), RedactError> {
                 &req.allow_values,
                 &req.allow_patterns,
                 &req.placeholder,
+                &req.plugin_cmds,
                 req.include_spans,
             ))
             .unwrap_or_default();
@@ -553,7 +779,7 @@ fn run_serve_stdio() -> Result<(), RedactError> {
                 let mut b = MaskerBuilder::new().include_spans(req.include_spans);
                 if let Some(ref p) = req.preset {
                     b = b.use_preset(p)?;
-                } else if req.packs.is_empty() && req.rules.is_empty() {
+                } else if req.packs.is_empty() && req.rules.is_empty() && req.plugin_cmds.is_empty() {
                     b = b.use_preset("default")?;
                 }
                 for p in &req.packs {
@@ -573,6 +799,13 @@ fn run_serve_stdio() -> Result<(), RedactError> {
                 }
                 if let Some(tpl) = req.placeholder {
                     b = b.mode(MaskMode::RedactTemplate(tpl));
+                }
+                for (idx, cmd) in req.plugin_cmds.iter().enumerate() {
+                    let plugin = ExternalCommandPlugin::from_command_line(
+                        format!("rpc-plugin-{}", idx + 1),
+                        cmd,
+                    )?;
+                    b = b.add_plugin(plugin);
                 }
                 if cache.len() >= 32 {
                     cache.clear();
@@ -655,6 +888,128 @@ fn run_serve_stdio() -> Result<(), RedactError> {
                         text: None,
                         json: None,
                         report: Some(report),
+                        error: None,
+                    })
+                }
+                "mask_file" => {
+                    let inp = PathBuf::from(req.input_path.ok_or_else(|| {
+                        RedactError::Config("mask_file requires input_path".into())
+                    })?);
+                    let out_p = req.output_path.map(PathBuf::from);
+                    #[cfg(feature = "ocr")]
+                    if req.ocr && is_image_path(&inp) {
+                        let extracted = ocr_image_file(&inp)?;
+                        let outcome = if tokenize {
+                            #[cfg(feature = "vault")]
+                            {
+                                if vault.is_none() {
+                                    vault = Some(Vault::open_default()?);
+                                }
+                                masker.mask_str_with_store(&extracted, session, vault.as_mut().unwrap())?
+                            }
+                            #[cfg(not(feature = "vault"))]
+                            return Err(RedactError::Config("built without vault feature".into()));
+                        } else {
+                            masker.mask_str(&extracted)
+                        };
+                        if let Some(ref p) = out_p {
+                            fs::write(p, outcome.text.as_bytes())?;
+                        }
+                        return Ok(RpcResponse {
+                            id: id.clone(),
+                            ok: true,
+                            text: Some(outcome.text.into_owned()),
+                            json: None,
+                            report: Some(outcome.report),
+                            error: None,
+                        });
+                    }
+                    #[cfg(feature = "files")]
+                    if let Some(kind) = BinaryDocKind::from_path(&inp) {
+                        let raw = fs::read(&inp)?;
+                        let opts = OfficeOptions {
+                            strip_metadata: req.strip_metadata,
+                        };
+                        if tokenize {
+                            #[cfg(feature = "vault")]
+                            if vault.is_none() {
+                                vault = Some(Vault::open_default()?);
+                            }
+                        }
+                        let mut xform = |s: &str| -> Result<redact_core::TransformResult, RedactError> {
+                            if tokenize {
+                                #[cfg(feature = "vault")]
+                                {
+                                    Ok(masker
+                                        .mask_str_with_store(s, session, vault.as_mut().unwrap())?
+                                        .into())
+                                }
+                                #[cfg(not(feature = "vault"))]
+                                Err(RedactError::Config("built without vault feature".into()))
+                            } else {
+                                Ok(masker.mask_str(s).into())
+                            }
+                        };
+                        return match kind {
+                            BinaryDocKind::Docx => {
+                                let dest = out_p.ok_or_else(|| {
+                                    RedactError::Config("mask_file(.docx) requires output_path".into())
+                                })?;
+                                let (out_bytes, report) =
+                                    transform_docx_bytes(&raw, &opts, &mut xform)?;
+                                fs::write(&dest, out_bytes)?;
+                                Ok(RpcResponse {
+                                    id: id.clone(),
+                                    ok: true,
+                                    text: None,
+                                    json: None,
+                                    report: Some(report),
+                                    error: None,
+                                })
+                            }
+                            BinaryDocKind::Xlsx => {
+                                let dest = out_p.ok_or_else(|| {
+                                    RedactError::Config("mask_file(.xlsx) requires output_path".into())
+                                })?;
+                                let (out_bytes, report) =
+                                    transform_xlsx_bytes(&raw, &opts, &mut xform)?;
+                                fs::write(&dest, out_bytes)?;
+                                Ok(RpcResponse {
+                                    id: id.clone(),
+                                    ok: true,
+                                    text: None,
+                                    json: None,
+                                    report: Some(report),
+                                    error: None,
+                                })
+                            }
+                            BinaryDocKind::Pdf => {
+                                let (text, report) = extract_and_mask_pdf_bytes(&raw, &mut xform)?;
+                                if let Some(ref dest) = out_p {
+                                    fs::write(dest, &text)?;
+                                }
+                                Ok(RpcResponse {
+                                    id: id.clone(),
+                                    ok: true,
+                                    text: Some(text),
+                                    json: None,
+                                    report: Some(report),
+                                    error: None,
+                                })
+                            }
+                        };
+                    }
+                    let raw = fs::read_to_string(&inp)?;
+                    let outcome = masker.mask_str(&raw);
+                    if let Some(ref dest) = out_p {
+                        fs::write(dest, outcome.text.as_bytes())?;
+                    }
+                    Ok(RpcResponse {
+                        id: id.clone(),
+                        ok: true,
+                        text: Some(outcome.text.into_owned()),
+                        json: None,
+                        report: Some(outcome.report),
                         error: None,
                     })
                 }

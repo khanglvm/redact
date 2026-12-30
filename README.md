@@ -28,20 +28,28 @@ npm install @khanglvm/redact
 Add `redact-core` to `Cargo.toml`. Disabling default features removes `clap` and the SQLite vault dependencies for lightweight in-process embedding:
 
 ```toml
-redact-core = { git = "https://github.com/khanglvm/redact", tag = "v0.1.1", default-features = false }
+redact-core = { git = "https://github.com/khanglvm/redact", tag = "v0.2.0", default-features = false }
 ```
 
-Enable the `vault` feature when your Rust tool needs reversible `tokenize` and `unmask` backed by the encrypted SQLite store:
+Enable optional features only when your Rust tool needs them (`vault` for encrypted SQLite tokenization, `files` for DOCX/XLSX/PDF, `ocr` for image OCR):
 
 ```toml
-redact-core = { git = "https://github.com/khanglvm/redact", tag = "v0.1.1", default-features = false, features = ["vault"] }
+redact-core = { git = "https://github.com/khanglvm/redact", tag = "v0.2.0", default-features = false, features = ["vault", "files", "ocr"] }
+```
+
+### Agent skill
+
+Install the `redact` skill for Claude Code, Codex, Antigravity, or other `skills`-compatible coding agents:
+
+```bash
+npx skills add khanglvm/redact
 ```
 <!-- docs:end -->
 
 ## Quick start
 
 <!-- docs:begin quickstart.md -->
-Mask plain text, JSON payloads, or streams in one command, check for leaks in CI, or tokenize values reversibly with a local encrypted vault.
+Mask plain text, JSON payloads, binary documents, screenshots, or streams in one command, check for leaks in CI, or tokenize values reversibly with a local encrypted vault.
 
 ### Mask stdin with the default preset
 
@@ -65,17 +73,29 @@ cat payload.json | redact \
   --json
 ```
 
+### Mask DOCX, XLSX, PDF, and screenshots
+
+Binary `.docx` and `.xlsx` files are masked in place while preserving layout (including values split across XML runs). Add `--strip-metadata` to scrub author and company metadata. `.pdf` files are extracted to Markdown/text and masked so hidden text layers cannot leak. Pass `--ocr` to extract and mask text from images (in-process Apple Vision on macOS, `tesseract` on Linux and Windows):
+
+```bash
+redact -i report.docx -o report.masked.docx --preset pii --strip-metadata
+redact -i sheet.xlsx -o sheet.masked.xlsx --preset pii --strip-metadata
+redact -i resume.pdf -o resume.masked.md --preset pii
+redact --ocr -i screenshot.png --preset default --report-stderr
+```
+
 ### Check for leaks in CI or hooks
 
-`redact check` exits `0` when clean and `2` when any rule matches:
+`redact check` scans stdin, text files, DOCX/XLSX/PDF documents, and (with `--ocr`) images. It exits `0` when clean and `2` when any rule matches:
 
 ```bash
 cat output.txt | redact check --preset pii --json
+redact check --preset pii --json report.docx sheet.xlsx
 ```
 
 ### Reversible tokenization
 
-Use `--mode tokenize` to replace matches with deterministic session tokens (`[EMAIL_1]`) stored in an AES-256-GCM encrypted SQLite WAL vault (`~/.config/redact/vault.db`, override with `REDACT_VAULT_PATH`), then restore them later:
+Use `--mode tokenize` to replace matches with deterministic session tokens (`[EMAIL_1]`) stored in an AES-256-GCM encrypted SQLite WAL vault (`~/.config/redact/vault.db`, override with `REDACT_VAULT_PATH`), then restore them later in text, `.docx`, or `.xlsx` files:
 
 ```bash
 echo "Contact alice@example.com" | redact --pack pii-contact --mode tokenize --session demo
@@ -83,12 +103,15 @@ echo "Contact alice@example.com" | redact --pack pii-contact --mode tokenize --s
 
 echo "Replied to [EMAIL_1]" | redact unmask --session demo
 # Replied to alice@example.com
+
+redact -i contract.docx -o contract.tok.docx --preset pii --mode tokenize --session demo
+redact unmask -i contract.tok.docx -o contract.restored.docx --session demo
 ```
 <!-- docs:end -->
 
 ## Packs, custom rules, and SDKs
 
-Built-in packs (`secrets`, `credentials`, `pii-strict`, `pii-contact`, `pii-vn`, `pii-us`, `pii-jp`, `names-vn`, `network`) and presets (`default`, `secrets`, `pii`, `strict`) can be mixed with TOML/JSON pack files or Rust `DetectorPlugin`s. See [`docs/packs.md`](docs/packs.md), [`docs/reference.md`](docs/reference.md), and [`docs/agents.md`](docs/agents.md).
+Built-in packs (`secrets`, `credentials`, `pii-strict`, `pii-contact`, `pii-vn`, `pii-us`, `pii-jp`, `names-vn`, `network`) and presets (`default`, `secrets`, `pii`, `strict`) can be mixed with TOML/JSON pack files, opt-in external ML/NER detector commands (`--plugin-cmd`), or Rust `DetectorPlugin`s. See [`docs/packs.md`](docs/packs.md), [`docs/reference.md`](docs/reference.md), and [`docs/agents.md`](docs/agents.md).
 
 ## Develop
 

@@ -51,6 +51,12 @@ export interface MaskOptions {
   session?: string;
   /** Include byte-offset match spans in the report. */
   includeSpans?: boolean;
+  /** Opt-in external detector plugin commands (JSON stdin/stdout, e.g. local NER sidecars). */
+  pluginCommands?: string[];
+  /** Strip author/company/manager metadata when masking DOCX/XLSX files. */
+  stripMetadata?: boolean;
+  /** Enable opt-in OCR when masking image files. */
+  ocr?: boolean;
 }
 
 export interface MatchSpan {
@@ -91,11 +97,23 @@ export interface PresetSummary {
   packs: string[];
 }
 
+export interface MaskFileResult {
+  text: string | null;
+  report: MaskReport;
+}
+
+export interface MaskFileOptions extends MaskOptions {
+  /** Destination path (required for `.docx` and `.xlsx`; optional for text/PDF/image). */
+  outputPath?: string | null;
+}
+
 export interface AsyncMasker {
   mask(text: string, overrides?: MaskOptions): Promise<MaskResult>;
   maskJson<T = unknown>(value: T, overrides?: MaskOptions): Promise<MaskJsonResult<T>>;
   check(text: string, overrides?: MaskOptions): Promise<MaskReport>;
   unmask(text: string, options?: { session?: string }): Promise<MaskResult>;
+  maskFile(inputPath: string, options?: MaskFileOptions): Promise<MaskFileResult>;
+  maskFile(inputPath: string, outputPath?: string | null, overrides?: MaskOptions): Promise<MaskFileResult>;
   close(): void;
 }
 
@@ -104,6 +122,8 @@ export function mask(text: string, options?: MaskOptions): MaskResult;
 export function maskJson<T = unknown>(value: T, options?: MaskOptions): MaskJsonResult<T>;
 export function check(text: string, options?: MaskOptions): MaskReport;
 export function unmask(text: string, options?: { session?: string }): MaskResult;
+export function maskFile(inputPath: string, options?: MaskFileOptions): MaskFileResult;
+export function maskFile(inputPath: string, outputPath?: string | null, options?: MaskOptions): MaskFileResult;
 export function listPacks(): PackSummary[];
 export function listPresets(): PresetSummary[];
 export function createMasker(defaultOptions?: MaskOptions): AsyncMasker;

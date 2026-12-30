@@ -1,6 +1,6 @@
 [package]
 name = "redact-core"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "Fast, extendable Rust engine and CLI for masking sensitive content before AI agents see it"
 license = "MIT"
@@ -8,6 +8,7 @@ repository = "https://github.com/khanglvm/redact"
 homepage = "https://github.com/khanglvm/redact#readme"
 keywords = ["redact", "pii", "secrets", "mask", "ai-agent"]
 categories = ["command-line-utilities", "text-processing"]
+build = "build.rs"
 
 [lib]
 name = "redact_core"
@@ -19,9 +20,11 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [features]
-default = ["cli", "vault"]
+default = ["cli", "vault", "files", "ocr"]
 cli = ["dep:clap"]
 vault = ["dep:aes-gcm", "dep:base64", "dep:dirs", "dep:hmac", "dep:rand", "dep:rusqlite", "dep:sha2"]
+files = ["dep:zip", "dep:quick-xml", "dep:lopdf"]
+ocr = []
 
 [dependencies]
 aho-corasick = "1.1"
@@ -43,6 +46,14 @@ hmac = { version = "0.12", optional = true }
 rand = { version = "0.8", optional = true }
 rusqlite = { version = "0.35", features = ["bundled"], optional = true }
 sha2 = { version = "0.10", optional = true }
+
+# Optional binary document support (DOCX, XLSX, PDF)
+zip = { version = "2.2", default-features = false, features = ["deflate"], optional = true }
+quick-xml = { version = "0.37", optional = true }
+lopdf = { version = "0.34", default-features = false, features = ["nom_parser"], optional = true }
+
+[build-dependencies]
+cc = "1.2"
 
 [dev-dependencies]
 tempfile = "3.19"

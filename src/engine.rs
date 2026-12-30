@@ -796,6 +796,10 @@ impl MaskerBuilder {
         }
         self.allow_patterns.extend(cfg.allow_patterns);
         self.inline_rules.extend(cfg.rules);
+        for spec in cfg.plugins {
+            self.plugins
+                .push(Arc::new(crate::ext_plugin::ExternalCommandPlugin::new(spec)));
+        }
         if let Some(tpl) = cfg.placeholder {
             self.mode = MaskMode::RedactTemplate(tpl);
         }
