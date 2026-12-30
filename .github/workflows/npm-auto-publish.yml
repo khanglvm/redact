@@ -109,15 +109,11 @@ jobs:
           - id: darwin-arm64
             os: macos-15
             target: aarch64-apple-darwin
+            extra_target: x86_64-apple-darwin
+            extra_id: darwin-x64
             bin: redact
             ext: tar.gz
             run_tests: true
-          - id: darwin-x64
-            os: macos-15
-            target: x86_64-apple-darwin
-            bin: redact
-            ext: tar.gz
-            run_tests: false
           - id: linux-x64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -144,7 +140,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }}${{ matrix.extra_target && format(',{0}', matrix.extra_target) || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.id }}
@@ -152,7 +148,12 @@ jobs:
         if: matrix.run_tests
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }}
+          if [ -n "${{ matrix.extra_target }}" ]; then
+            cargo build --release --locked --target ${{ matrix.extra_target }}
+          fi
+        shell: bash
       - name: Package Unix archive
         if: matrix.ext == 'tar.gz'
         shell: bash
@@ -160,6 +161,10 @@ jobs:
           mkdir -p dist
           asset="redact-v${{ needs.release-check.outputs.version }}-${{ matrix.id }}.tar.gz"
           tar -czf "dist/${asset}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}"
+          if [ -n "${{ matrix.extra_target }}" ]; then
+            extra_asset="redact-v${{ needs.release-check.outputs.version }}-${{ matrix.extra_id }}.tar.gz"
+            tar -czf "dist/${extra_asset}" -C "target/${{ matrix.extra_target }}/release" "${{ matrix.bin }}"
+          fi
       - name: Package Windows archive
         if: matrix.ext == 'zip'
         shell: pwsh
