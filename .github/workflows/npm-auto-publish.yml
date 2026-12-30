@@ -42,6 +42,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
+      - name: Check docs contract
+        run: node scripts/docs-readme.mjs --check
       - name: Check version parity and npm registry
         id: release
         env:

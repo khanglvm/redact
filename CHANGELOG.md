@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Add `docs/` pages, `docs/meta.json`, `scripts/docs-readme.mjs`, `scripts/docs-surfaces.mjs`, and `.github/workflows/docs.yml` for `docs.khangle.dev` doc sync.
+- Update `README.md` with generated doc blocks and `docs.khangle.dev/redact` link.
+
 ## 0.1.0
 
 - Initial open-source release of `@khanglvm/redact` (`redact` CLI, `redact-core` Rust library, and Node.js/TypeScript SDK).

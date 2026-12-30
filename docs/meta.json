@@ -1,0 +1,12 @@
+{
+  "pages": [
+    "index",
+    "install",
+    "quickstart",
+    "---Guides---",
+    "packs",
+    "reference",
+    "---For agents---",
+    "agents"
+  ]
+}

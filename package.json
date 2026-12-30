@@ -1,6 +1,6 @@
 {
   "name": "@khanglvm/redact",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Fast, extendable Rust CLI, library, and Node.js SDK for masking sensitive content before AI agents see it",
   "type": "module",
   "main": "./lib/index.mjs",
@@ -28,9 +28,11 @@
   "scripts": {
     "postinstall": "node scripts/postinstall.mjs",
     "build": "cargo build --release --locked",
-    "check": "cargo check --locked --all-targets && cargo check --locked --no-default-features",
+    "check": "cargo check --locked --all-targets && cargo check --locked --no-default-features && node scripts/docs-readme.mjs --check",
     "test": "cargo test --locked && node --test tests/node.test.mjs",
-    "prepublishOnly": "npm run check && npm test"
+    "prepublishOnly": "npm run check && npm test",
+    "docs:sync": "node scripts/docs-readme.mjs",
+    "docs:check": "node scripts/docs-readme.mjs --check"
   },
   "keywords": [
     "redact",
